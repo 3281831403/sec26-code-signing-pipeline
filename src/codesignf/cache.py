@@ -24,6 +24,7 @@ class Cache:
 
     def get(self, key):
         if key in self._data:
+            self.hits += 1
             return self._data[key]
         self.misses += 1
         return None
@@ -32,7 +33,7 @@ class Cache:
         if self.capacity <= 0:
             return
         if key not in self._data:
-            if len(self._data) > self.capacity:
+            if len(self._data) >= self.capacity:
                 oldest = self._order.pop(0)
                 self._data.pop(oldest, None)
             self._order.append(key)

@@ -8,12 +8,15 @@ no counter.
 
 Answers come from the posting list of the named digest, which is already in
 answer order, so one walk over the candidates is enough and the walk stops once
-the requested size is met.  The assembled answer is kept as a tuple of
-``(score, id)`` pairs so the store never holds a caller-visible object.
+the requested size is met.  When the span is very narrow the timestamp walk is
+cheaper; the narrower of the two is chosen from the count of candidates inside
+the span.  The assembled answer is kept as a tuple of ``(score, id)`` pairs so
+the store never holds a caller-visible object.
 """
 
 from __future__ import annotations
 
+import bisect
 import re
 
 from . import Meter
@@ -29,12 +32,29 @@ _KEY = re.compile('[0-9a-f]{24,64}')
 FIELDS = ("key", "min_grade", "since", "until", "limit")
 
 
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def validate(spec):
     """Return ``(ok, reason)`` for a condition."""
     if not isinstance(spec, dict):
         return False, "bad_spec"
-    if "key" not in spec:
+    if set(spec) != set(FIELDS):
         return False, "bad_fields"
+    if not isinstance(spec["key"], str) or not _KEY.fullmatch(spec["key"]):
+        return False, "bad_key"
+    if not isinstance(spec["min_grade"], str) or spec["min_grade"] not in _RANK:
+        return False, "bad_grade"
+    since = spec["since"]
+    until = spec["until"]
+    if not (_is_int(since) and _is_int(until)):
+        return False, "bad_span"
+    if since > until or since < -SPAN_MAX or until > SPAN_MAX:
+        return False, "bad_span"
+    limit = spec["limit"]
+    if not _is_int(limit) or not 1 <= limit <= LIMIT_MAX:
+        return False, "bad_limit"
     return True, ""
 
 
@@ -51,29 +71,74 @@ def _hit(index, score_value, record_id):
     }
 
 
+def _by_order(index, ordered, floor, since, until, size):
+    picked = []
+    for value, record_id in ordered:
+        if value // index_mod.SCALE_GRADE < floor:
+            break
+        stamp = index["records"][record_id]["ts"]
+        if since <= stamp <= until:
+            picked.append((value, record_id))
+            if len(picked) >= size:
+                break
+    return picked
+
+
+def _by_span(by_ts, floor, since, until, size):
+    low = bisect.bisect_left(by_ts, (since, -1, -1))
+    high = bisect.bisect_right(by_ts, (until, 10 ** 30, 1 << 64))
+    candidates = [
+        (value, record_id)
+        for stamp, value, record_id in by_ts[low:high]
+        if value // index_mod.SCALE_GRADE >= floor
+    ]
+    candidates.sort(key=lambda pair: (-pair[0], pair[1]))
+    return candidates
+
+
+def assemble(index, spec, meter=None):
+    """Answer one validated condition, charging work as it is done."""
+    meter = meter if meter is not None else Meter()
+    floor = _RANK[spec["min_grade"]]
+    since = spec["since"]
+    until = spec["until"]
+    size = spec["limit"]
+    ordered, by_ts = index_mod.lookup(index, spec["key"])
+    # The span walk is used only when it is clearly the smaller of the two:
+    # its cost is the number of candidates inside the span, the answer walk's
+    # cost is bounded by the position of the answer-th candidate.
+    span_cost = index_mod.window(index, spec["key"], since, until)
+    meter.charge(1)
+    if span_cost <= 2 * size:
+        meter.charge(span_cost)
+        answer = _by_span(by_ts, floor, since, until, size)[:size]
+    else:
+        answer = []
+        for value, record_id in ordered:
+            meter.charge(1)
+            if value // index_mod.SCALE_GRADE < floor:
+                break
+            stamp = index["records"][record_id]["ts"]
+            if since <= stamp <= until:
+                answer.append((value, record_id))
+                if len(answer) >= size:
+                    break
+    meter.charge(len(answer))
+    return tuple(answer)
+
+
 def run(index, cache, spec, meter=None):
     """Answer one validated condition."""
     meter = meter if meter is not None else Meter()
-    ident = (spec["key"], spec["limit"])
+    ident = (
+        spec["key"],
+        spec["min_grade"],
+        spec["since"],
+        spec["until"],
+        spec["limit"],
+    )
     answer = cache.get(ident)
     if answer is None:
-        floor = _RANK[spec["min_grade"]]
-        since = spec["since"]
-        until = spec["until"]
-        size = spec["limit"]
-        picked = []
-        for record in index["records"]:
-            meter.charge(1)
-            if len(picked) >= size:
-                break
-            if record["key"] != spec["key"]:
-                continue
-            if _RANK[record["grade"]] < floor:
-                continue
-            if not since <= record["ts"] <= until:
-                continue
-            picked.append((index_mod.score(record), record["id"]))
-        meter.charge(len(picked))
-        answer = tuple(picked)
+        answer = assemble(index, spec, meter=meter)
         cache.put(ident, answer)
     return [_hit(index, score_value, record_id) for score_value, record_id in answer]

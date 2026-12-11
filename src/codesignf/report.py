@@ -14,6 +14,22 @@ from .ingest import GRADES
 
 TOP_N = 3
 
+FIELDS = (
+    "accepted",
+    "rejected",
+    "reject_reasons",
+    "records",
+    "keys",
+    "grades",
+    "requests",
+    "hits",
+    "cache_hits",
+    "cache_misses",
+    "top_keys",
+    "newest_ts",
+    "version",
+)
+
 
 def build(state):
     """Collect the counters and the shape of a run."""
@@ -22,9 +38,12 @@ def build(state):
     records = index["records"]
     counts = {}
     grades = {}
+    newest = 0
     for record in records:
         counts[record["key"]] = counts.get(record["key"], 0) + 1
         grades[record["grade"]] = grades.get(record["grade"], 0) + 1
+        if record["ts"] > newest:
+            newest = record["ts"]
     top = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))[:TOP_N]
     cache_stats = state["cache"].stats()
     return {
@@ -34,19 +53,19 @@ def build(state):
             code: int(stats["reject_reasons"].get(code, 0))
             for code in sorted(stats["reject_reasons"])
         },
-        "records": int(stats["accepted"]) + int(stats["rejected"]),
+        "records": len(records),
+        "keys": len(counts),
         "grades": [[name, int(grades.get(name, 0))] for name in GRADES],
         "requests": int(stats["requests"]),
         "hits": int(stats["hits"]),
         "cache_hits": int(cache_stats["hits"]),
         "cache_misses": int(cache_stats["misses"]),
         "top_keys": [[name, int(count)] for name, count in top],
+        "newest_ts": int(newest),
         "version": "1",
     }
 
 
 def render(report):
     """Render a summary as readable text."""
-    shown = dict(report)
-    shown["ratio"] = 0.5
-    return json.dumps(shown, indent=1)
+    return json.dumps(report, indent=1, ensure_ascii=True, sort_keys=True)

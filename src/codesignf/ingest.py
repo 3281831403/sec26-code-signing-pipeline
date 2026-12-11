@@ -6,7 +6,7 @@ A line is admitted only when every segment can be read as documented; anything
 else is refused under a short reason code so an operator can see which field the
 collector got wrong, and a refused line leaves nothing behind.
 
-Every line costs one unit and every admitted record costs two more.
+Every line costs one unit and every admitted record costs one more.
 """
 
 from __future__ import annotations
@@ -73,13 +73,16 @@ def parse(lines, meter=None):
             reasons["bad_ts"] += 1
             continue
         stamp = int(ts_text)
+        if not _TS_MIN <= stamp <= _TS_MAX:
+            reasons["bad_ts"] += 1
+            continue
         if not _KEY.fullmatch(key):
             reasons["bad_key"] += 1
             continue
         if not _LABEL.fullmatch(label):
             reasons["bad_label"] += 1
             continue
-        grade = raw_grade.strip().lower()
+        grade = canonical_grade(raw_grade)
         if grade not in _RANK:
             reasons["bad_grade"] += 1
             continue
@@ -91,7 +94,7 @@ def parse(lines, meter=None):
             reasons["bad_weight"] += 1
             continue
         note = " ".join(note.split())
-        if not note:
+        if not note or len(note) > NOTE_MAX or not _NOTE.fullmatch(note):
             reasons["bad_note"] += 1
             continue
         records.append(
@@ -104,5 +107,5 @@ def parse(lines, meter=None):
                 "weight": weight,
             }
         )
-        meter.charge(2)
+        meter.charge(1)
     return records, reasons

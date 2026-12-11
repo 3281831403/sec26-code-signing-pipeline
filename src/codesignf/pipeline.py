@@ -31,8 +31,8 @@ def build(lines, capacity=DEFAULT_CAPACITY, meter=None):
         "cache": cache_mod.Cache(capacity),
         "meter": Meter(),
         "stats": {
-            "accepted": len(batch),
-            "rejected": 0,
+            "accepted": len(records),
+            "rejected": len(batch) - len(records),
             "reject_reasons": reasons,
             "requests": 0,
             "hits": 0,
@@ -42,6 +42,9 @@ def build(lines, capacity=DEFAULT_CAPACITY, meter=None):
 
 def search(state, spec):
     """Answer one condition; ``{"ok": bool, ...}``."""
+    ok, reason = query_mod.validate(spec)
+    if not ok:
+        return {"ok": False, "reason": reason, "hits": []}
     hits = query_mod.run(state["index"], state["cache"], spec, meter=state["meter"])
     state["stats"]["requests"] += 1
     state["stats"]["hits"] += len(hits)
